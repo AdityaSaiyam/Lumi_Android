@@ -1,0 +1,16 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body {height:100%;margin:0;background:transparent;overflow:hidden}
+body {display:grid;place-items:center}
+/* Face layout. Offset is measured down from the screen center. */
+:root {--face-size:290px; --face-offset:13vh}
+#viewport {position:relative;width:min(var(--face-size),100vw,calc(100vh - 2 * var(--face-offset)));aspect-ratio:1;transform:translateY(var(--face-offset))}
+canvas {pointer-events:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:var(--light-field,100%);height:var(--light-field,100%);display:block}
+#caption {position:absolute;top:calc(100% + 5px);left:50%;transform:translateX(-50%);width:min(90vw,32rem);--caption-height:min(4.05em,max(2.7em,calc(50vh - var(--face-offset) - 50% - 8px)));max-height:var(--caption-height);overflow-y:auto;overscroll-behavior:contain;text-align:center;font:500 16px/1.35 system-ui;color:white;text-shadow:0 1px 4px #222;overflow-wrap:anywhere;white-space:pre-wrap}
+#caption > div {min-height:var(--caption-height)}
+#caption > div:only-child {min-height:0}
+@media (max-height:540px) { #viewport:has(#caption:not(:empty)) { transform:translateY(0);width:min(var(--face-size),100vw,calc(100vh - 6em)) } }
+</style>
+<div id="viewport"><div id="caption" role="status"></div></div>
+<script type="module" src="face.js"></script>
