@@ -64,6 +64,11 @@ class _Cue {
 
 class VoiceClient {
   static const channel = MethodChannel('lumi/voice');
+  final state = ValueNotifier<String>('Calm');
+  final connected = ValueNotifier<bool>(false);
+  final _session = DateTime.now().microsecondsSinceEpoch;
+  final _transcripts = <int, String>{};
+  List<Map<String, String>> _history = [];
   final clock = Stopwatch()..start();
   final preRoll = Queue<Uint8List>();
   final cues = Queue<_Cue>();
@@ -102,6 +107,13 @@ class VoiceClient {
     for (final name in (config['emotions'] as List).cast<String>()) {
       emotions[name.toLowerCase()] = name;
     }
+    final recent = await channel.invokeListMethod<dynamic>('recent') ?? [];
+    _history = [
+      for (final row in recent) ...[
+        {'role': 'user', 'content': row['user'] as String},
+        {'role': 'assistant', 'content': row['assistant'] as String},
+      ],
+    ];
     configured = true;
     _availability(config['available'] == true);
   }
@@ -118,14 +130,13 @@ class VoiceClient {
     }
   }
 
+  void clearHistory() => _history.clear();
+
   void _touch() => lastActivity = clock.elapsedMilliseconds;
 
   void _tick() {
     final idle = clock.elapsedMilliseconds - lastActivity;
-    if (idle >= 15000) {
-      _availability(false);
-      channel.invokeMethod<void>('close');
-    } else if (idle >= 3000 && mode != 'Calm') {
+    if (idle >= 3000 && !waiting && !recordingTurn && mode != 'Calm') {
       _show('Calm', '', emotion: 'Calm');
     }
   }
@@ -147,6 +158,7 @@ class VoiceClient {
         return;
       }
       socket = ws;
+      connected.value = true;
       ws.pingInterval = const Duration(seconds: 8);
       ws.listen(
         (data) {
@@ -180,6 +192,8 @@ class VoiceClient {
     connecting = false;
     final ws = socket;
     socket = null;
+    connected.value = false;
+    _transcripts.clear();
     ws?.close();
     channel.invokeMethod<void>('stop');
     cues.clear();
@@ -203,6 +217,7 @@ class VoiceClient {
       return;
     }
     mode = state;
+    this.state.value = state;
     caption = text;
     mood = emotion ?? mood;
     channel.invokeMethod<void>('view', [mode, mood, caption]);
@@ -228,10 +243,12 @@ class VoiceClient {
       recordingTurn = true;
       heardReply = finished = false;
       turn++;
+      _transcripts.clear();
       rawReply = "";
       ws.add(
         jsonEncode({
           'type': 'start_of_turn',
+          'chat_history': _history,
           'turn_id': turn,
           'input_mode': 'push_button',
         }),
@@ -278,6 +295,31 @@ class VoiceClient {
               emotions,
             ).map((p) => p.text).join(' '),
           );
+        }
+      case 'llm_started':
+        final id = event['sentence_id'];
+        final text = event['transcript'];
+        if (id is int && text is String && text.trim().isNotEmpty) {
+          _transcripts[id] = text;
+          _show('Thinking', text);
+        }
+      case 'llm_finished':
+        final id = event['sentence_id'];
+        final reply = event['response_text'];
+        final transcript = _transcripts.remove(id);
+        if (transcript != null && reply is String && reply.trim().isNotEmpty) {
+          _history.addAll([
+            {'role': 'user', 'content': transcript},
+            {'role': 'assistant', 'content': reply},
+          ]);
+          if (_history.length > 12) {
+            _history.removeRange(0, _history.length - 12);
+          }
+          channel.invokeMethod<void>('append', [
+            '$_session-$turn-$id',
+            transcript,
+            reply,
+          ]);
         }
       case 'llm_token':
         rawReply += event['token'] as String;

@@ -1,16 +1,14 @@
 <!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-html,body {height:100%;margin:0;background:transparent;overflow:hidden}
-body {display:grid;place-items:center}
-/* Face layout. Offset is measured down from the screen center. */
-:root {--face-size:290px; --face-offset:13vh}
-#viewport {position:relative;width:min(var(--face-size),100vw,calc(100vh - 2 * var(--face-offset)));aspect-ratio:1;transform:translateY(var(--face-offset))}
+@font-face {font-family:Manrope;src:url("./fonts/Manrope.ttf") format("truetype");font-weight:200 800;font-display:swap}
+html,body {height:100%;margin:0;background:#000;overflow:hidden}
+#viewport {position:absolute;top:20.27%;left:50%;transform:translateX(-50%);width:min(290px,90vw,39vh);aspect-ratio:1;touch-action:none}
 canvas {pointer-events:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:var(--light-field,100%);height:var(--light-field,100%);display:block}
-#caption {position:absolute;top:calc(100% + 5px);left:50%;transform:translateX(-50%);width:min(90vw,32rem);--caption-height:min(4.05em,max(2.7em,calc(50vh - var(--face-offset) - 50% - 8px)));max-height:var(--caption-height);overflow-y:auto;overscroll-behavior:contain;text-align:center;font:500 16px/1.35 system-ui;color:white;text-shadow:0 1px 4px #222;overflow-wrap:anywhere;white-space:pre-wrap}
-#caption > div {min-height:var(--caption-height)}
-#caption > div:only-child {min-height:0}
-@media (max-height:540px) { #viewport:has(#caption:not(:empty)) { transform:translateY(0);width:min(var(--face-size),100vw,calc(100vh - 6em)) } }
+#caption {position:absolute;top:38vh;left:50%;transform:translateX(-50%);width:min(88vw,32rem);max-height:25vh;overflow-y:auto;text-align:center;font:300 21px/1.6 Manrope,sans-serif;color:#f2f1ed;white-space:pre-wrap;overflow-wrap:anywhere;touch-action:pan-y}
+body[data-mode=Listening] #caption {color:#999}
+body[data-mode=Thinking] #caption {color:#666}
+body[data-mode=Speaking] #caption {color:white}
 </style>
 <div id="viewport"><div id="caption" role="status"></div></div>
 <script type="module" src="face.js"></script>

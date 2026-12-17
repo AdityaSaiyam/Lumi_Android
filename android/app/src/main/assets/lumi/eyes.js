@@ -26,7 +26,12 @@ export function createEyes(root, tuning) {
   eyes.forEach(e=>root.add(e.mesh));
   let blinkAt=rnd(...tuning.blinkIntervalSeconds), blinkStart=-4;
   let random=rnd;
-  function update(dt,t,mood,expression,pointer,eyeMotion,intensity) {
+  let think=0,orbit=0;
+  function update(dt,t,mood,expression,pointer,eyeMotion,intensity,thinking) {
+    think+=((thinking?1:0)-think)*(1-Math.exp(-dt/.22));
+    if(thinking)orbit+=dt*3.6*think*intensity;
+    else orbit=Math.atan2(Math.sin(orbit),Math.cos(orbit))*Math.exp(-dt/.22);
+    const k=think*think*(3-2*think),mix=T.MathUtils.lerp;
     if(t>blinkAt){blinkStart=t;blinkAt=t+random(...tuning.blinkIntervalSeconds)*(mood==='Sleepy'?.67:1);}
     const {width,height,arch,angleDegrees,angleOffsetDegrees,lift,asymmetry:asym}=expression;
     for(const {mesh,sign,shape,rest,normals} of eyes){
@@ -36,25 +41,30 @@ export function createEyes(root, tuning) {
       shape.x.t=eyeMotion*pointer.x*tuning.horizontalTravel;
       shape.y.t=eyeMotion*pointer.y*tuning.verticalTravel;
       for(const spring of Object.values(shape))spring.step(dt);
-      const x=sign*.405+shape.x.x, y=.09+shape.lift.x+shape.y.x+shape.asym.x*.19;
+      let x=sign*.405+shape.x.x, y=.09+shape.lift.x+shape.y.x+shape.asym.x*.19;
+      // Thinking: the left eye settles in the middle, the right one circles the rim.
+      const a=orbit*k;
+      if(sign<0){x=mix(x,0,k);y=mix(y,.05,k);}
+      else{const rx=mix(.405,.82,k),ry=mix(.405,.72,k);x=mix(x,rx*Math.cos(a),k);y=mix(y,.05+ry*Math.sin(a),k);}
       const z=.87*Math.sqrt(Math.max(.12,1-(x/1.26)**2-(y/1.13)**2));
       mesh.position.set(x,y,z+.035);
-      mesh.rotation.set(-y*.48,x*.52,0,'YXZ');
+      mesh.rotation.set(-y*.48,x*.52,sign>0?a*k:0,'YXZ');
       const phase=clamp((t-blinkStart-(sign+1)*.009)/(mood==='Sleepy'?tuning.sleepyBlinkSeconds:tuning.blinkSeconds),0,1);
       const shut=Math.sin(Math.PI*Math.pow(phase,.72))**2*intensity;
-      const bend=shape.arch.x,angle=shape.tilt.x;
+      const bend=shape.arch.x*(1-k),angle=shape.tilt.x*(1-k);
+      const wide=mix(shape.width.x,1,k),tall=mix(shape.height.x,sign<0?1:.85,k);
       const {position,normal}=mesh.geometry.attributes;
       const sin=Math.sin(angle),cos=Math.cos(angle),sx=1+.32*shut,sy=1-.89*shut,sz=1-.42*shut;
-      const xx=shape.width.x*cos*sx,xy=shape.height.x*sin*sx,yx=-shape.width.x*sin*sy;
+      const xx=wide*cos*sx,xy=tall*sin*sx,yx=-wide*sin*sy;
       for(let i=0;i<rest.length;i+=3){
-        const a=rest[i]*shape.width.x,b=rest[i+1],u=b/.257;
-        const lateral=a*cos+b*shape.height.x*sin;
-        const vertical=-a*sin+b*cos*shape.height.x+bend*(.5-u*u)*.19;
+        const a=rest[i]*wide,b=rest[i+1],u=b/.257;
+        const lateral=a*cos+b*tall*sin;
+        const vertical=-a*sin+b*cos*tall+bend*(.5-u*u)*.19;
         position.array[i]=lateral*sx;
         position.array[i+1]=vertical*sy;
         position.array[i+2]=rest[i+2]*sz;
         // Inverse transpose of the bend Jacobian preserves smooth capsule seams.
-        const yy=(cos*shape.height.x-2*bend*.19*u/.257)*sy,det=xx*yy-xy*yx;
+        const yy=(cos*tall-2*bend*.19*u/.257)*sy,det=xx*yy-xy*yx;
         normal.array[i]=yy*normals[i]-yx*normals[i+1];
         normal.array[i+1]=-xy*normals[i]+xx*normals[i+1];
         normal.array[i+2]=det*normals[i+2]/sz;

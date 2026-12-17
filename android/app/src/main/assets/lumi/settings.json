@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "server_url": "wss://3d05-136-85-6-223.ngrok-free.app/ws",
+  "server_url": "wss://countable-harmless-craftily.ngrok-free.dev/ws",
   "settings": {
     "motion": 1,
     "gaze": 0.78,
@@ -121,7 +121,7 @@
       "strength": 0.21,
       "spread": 0.28
     },
-    "activeBackgroundDim": 0.2,
+    "activeBackgroundDim": 1,
     "emotions": {
       "Calm": {
         "width": 0.86,

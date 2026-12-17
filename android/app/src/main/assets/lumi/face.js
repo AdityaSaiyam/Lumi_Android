@@ -77,7 +77,8 @@ function launch(){
     mode=state;
     mood=state==='Listening' ? 'Curious' : state==='Thinking' ? 'Concerned' :
       Object.hasOwn(emotions,emotion) ? emotion : 'Calm';
-    showCaption(text);
+    document.body.dataset.mode=state;
+    showCaption(text || (state==='Idle'||state==='Calm' ? 'Hey, Aditya.' : ''));
   };
   if(window.lumiVoiceSnapshot)window.setLumiVoice(...window.lumiVoiceSnapshot);
   window.setLumiGaze=(x,y)=>sensor.set(clamp(x,-1,1),clamp(y,-1,1));
@@ -100,6 +101,36 @@ function launch(){
   const inverseRotation=new T.Quaternion();
 
   let nextFrame=0, sampleStart=0, frames=0;
+  // Touch: tap = surprised, rub = shy, four quick taps = annoyed. Idle only.
+  const reactions={tap:['Surprised',1],shy:['Affectionate',2.8],annoyed:['Angry',2]};
+  let touch=null,press=null,taps=[];
+  const isIdle=()=>mode==='Idle'||mode==='Calm';
+  window.setLumiTouch=kind=>{
+    if(!isIdle()||!Object.hasOwn(reactions,kind))return;
+    if(touch?.kind===kind&&kind==='shy'){touch.time=Math.min(touch.time,.5);return}
+    touch={kind,time:0,side:Math.random()<.5?-1:1};act=null;nextAct=3;
+  };
+  const onFace=e=>{const r=viewport.getBoundingClientRect();
+    return Math.hypot(e.clientX-r.left-r.width/2,e.clientY-r.top-r.height/2)<r.width*.4};
+  viewport.style.touchAction='none';
+  viewport.addEventListener('pointerdown',e=>{if(!onFace(e))return;viewport.setPointerCapture(e.pointerId);
+    press={x:e.clientX,y:e.clientY,path:0,at:performance.now()}});
+  viewport.addEventListener('pointermove',e=>{if(!press)return;
+    press.path+=Math.hypot(e.clientX-press.x,e.clientY-press.y);press.x=e.clientX;press.y=e.clientY;
+    if(press.path>110&&onFace(e))window.setLumiTouch('shy')});
+  viewport.addEventListener('pointerup',()=>{if(!press)return;const now=performance.now();
+    if(press.path<12&&now-press.at<350){taps=taps.filter(x=>now-x<2000);taps.push(now);
+      window.setLumiTouch(taps.length>=4?'annoyed':'tap')}
+    press=null});
+  viewport.addEventListener('pointercancel',()=>{press=null});
+  // Idle life: an occasional glance, nod, shake or head tilt.
+  const base=new T.Euler(0,0,0,'YXZ'),glance=new T.Vector2(),lengths={look:2.2,yes:1.4,no:1.6,tilt:2.4};
+  let act=null,actTime=0,actSide=1,nextAct=3,idleWeight=0;
+  function startAct(name){
+    act=name;actTime=0;actSide=Math.random()<.5?-1:1;
+    glance.set(actSide*(.55+.45*Math.random()),Math.random()*1.2-.6);
+  }
+  window.setLumiAct=name=>{if(Object.hasOwn(lengths,name))startAct(name)};
   const interval=1000/Number(config.fps);
   function frame(now){
     requestAnimationFrame(frame);
@@ -122,7 +153,9 @@ function launch(){
         demoGaze.set(Math.cos(angle),Math.sin(angle)).multiplyScalar(emotionDemo.gazeAmount);
       }
     }
-    const expression=emotions[mood],m=config.motion;
+    if(touch&&((touch.time+=dt)>=reactions[touch.kind][1]||!isIdle()))touch=null;
+    const wanted=touch&&reactions[touch.kind][0],feel=wanted&&emotions[wanted]?wanted:mood;
+    const expression=emotions[feel],m=config.motion;
     const blend=response(dt,config.emotionTransitionSeconds);
     tempo+=(expression.tempo*(mode==='Speaking'?1.18:1)-tempo)*blend;
     u.time.value+=dt*m*config.speed*tempo;
@@ -132,6 +165,29 @@ function launch(){
 
     if(mode==='Speaking')target.set(0,-.85);
     else target.copy(sensor).add(demoGaze).clampScalar(-1,1);
+    const idling=mode==='Idle'||mode==='Calm';
+    idleWeight+=((idling?1:0)-idleWeight)*response(dt,.18);
+    if(!act&&idling&&(nextAct-=dt)<=0){
+      const r=Math.random();startAct(r<.55?'look':r<.75?'tilt':r<.88?'yes':'no');
+    }
+    let nod=0,shake=0,lean=0;
+    if(act){
+      actTime+=dt;
+      const p=Math.min(1,actTime/lengths[act]),env=Math.sin(Math.PI*p)**2,wave=Math.sin(4*Math.PI*p)*Math.sin(Math.PI*p);
+      if(act==='look'&&idling&&p<.75)target.copy(glance);
+      if(act==='yes')nod=11*wave;
+      if(act==='no')shake=15*wave;
+      if(act==='tilt')lean=12*actSide*Math.min(1,env*1.8);
+      if(p===1){act=null;nextAct=2.5+4*Math.random()}
+    }
+    let squash=0;
+    if(touch){
+      const p=touch.time/reactions[touch.kind][1],hold=Math.min(1,p*6,(1-p)*4);
+      nod=shake=lean=0;
+      if(touch.kind==='tap')squash=.09*Math.sin(3*Math.PI*p)*(1-p);
+      if(touch.kind==='shy'){target.set(.75*touch.side,-.7);lean=10*touch.side*hold;shake=9*touch.side*hold;nod=5*hold;squash=.045*hold}
+      if(touch.kind==='annoyed')shake=12*Math.sin(6*Math.PI*p)*(1-p);
+    }
     gaze.lerp(target,response(dt,eyeMotion.sensorResponseSeconds));
     phase+=dt*2*Math.PI*tempo*m/Math.max(.2,floatMotion.periodSeconds);
     const rise=Math.sin(phase),sway=Math.sin(phase*.53);
@@ -143,8 +199,10 @@ function launch(){
     const yaw=tilt(gaze.x+idle*sway,faceTilt.yawDegrees);
     const roll=tilt(-.5*gaze.x+idle*Math.sin(phase*.69)+expression.asymmetry,faceTilt.rollDegrees);
     const rotation=head.rotation;
-    rotation.set(rotation.x+(pitch-rotation.x)*follow,rotation.y+(yaw-rotation.y)*follow,
-      rotation.z+(roll-rotation.z)*follow,'YXZ');
+    base.set(base.x+(pitch-base.x)*follow,base.y+(yaw-base.y)*follow,base.z+(roll-base.z)*follow,'YXZ');
+    const amount=T.MathUtils.degToRad(idleWeight*m);
+    rotation.set(base.x+nod*amount,base.y+shake*amount,base.z+lean*amount,'YXZ');
+    head.scale.x*=1+squash;head.scale.y*=1-squash;
     cloud.position.copy(head.position);cloud.rotation.copy(rotation);cloud.scale.copy(head.scale);
     speakingMotion+=(Number(mode==='Speaking')-speakingMotion)*blend;
     listeningMotion+=(Number(mode==='Listening')-listeningMotion)*blend;
@@ -155,10 +213,11 @@ function launch(){
     cloud.scale.y*=1+.037*ripple;
     cloud.position.x+=.021*listeningMotion*Math.sin(2.2*flow);
     u.deform.value=config.deform+.24*speakingMotion+.13*listeningMotion+.12*ripple;
-    if(config.eyes)eyes.update(dt,t,mood,expression,gaze,config.gaze,m);
+    if(config.eyes)eyes.update(dt,t,feel,expression,gaze,config.gaze,m,mode==='Thinking');
     u.steps.value=Math.max(8,Math.round(config.steps));u.lightDir.value.copy(light.position).applyQuaternion(inverseRotation.copy(cloud.quaternion).invert());
 
     graph.render();
+    window.lumiRendered=true;
     frames++;
     if(now-sampleStart>=10000){
       console.info('Lumi animation FPS '+(frames*1000/(now-sampleStart)).toFixed(1));
