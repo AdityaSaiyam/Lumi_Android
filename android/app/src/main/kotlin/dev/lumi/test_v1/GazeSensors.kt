@@ -78,7 +78,8 @@ internal class GazeSensors(
             Surface.ROTATION_270 -> -y to x
             else -> x to y
         }
-        if (sx != lastX || sy != lastY) {
+        if (abs(sx-lastX) >= .004f || abs(sy-lastY) >= .004f ||
+            (sx == 0f && lastX != 0f) || (sy == 0f && lastY != 0f)) {
             send(sx, sy)
             lastX = sx
             lastY = sy

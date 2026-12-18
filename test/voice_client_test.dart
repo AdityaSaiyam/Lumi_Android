@@ -67,15 +67,34 @@ void main() {
       final ws = await connection;
       final end = Completer<void>();
       var startCount = 0, inputBytes = 0;
+      final contextUpdates = <Map>[];
+      final fix = {
+        'latitude': 12.5,
+        'longitude': 30.0,
+        'accuracy_meters': 24.0,
+        'city': null,
+        'region': null,
+        'country': null,
+        'source': 'gps',
+        'precision': 'precise',
+        'timestamp': '2026-01-01T12:00:00.000Z',
+      };
       ws.listen((frame) {
         if (frame is List<int>) {
           inputBytes += frame.length;
           return;
         }
         final message = jsonDecode(frame);
+        if (message['chat_history'] != null) {
+          final context = message['chat_history'].first;
+          expect(context['role'], 'system');
+          contextUpdates.add(
+            jsonDecode(context['content'])['device_location'] as Map,
+          );
+        }
         if (message['type'] == 'start_of_turn') {
           startCount++;
-          expect(message['chat_history'], [
+          expect(message['chat_history'].skip(1), [
             {'role': 'user', 'content': previous['user']},
             {'role': 'assistant', 'content': previous['assistant']},
           ]);
@@ -83,6 +102,7 @@ void main() {
         if (message['type'] == 'end_of_turn') end.complete();
       });
       await capture.future;
+      await event('location', fix);
       final voice = Uint8List(640)..fillRange(0, 640, 12);
       for (var i = 0; i < 7; i++) {
         await event('mic', voice);
@@ -94,6 +114,11 @@ void main() {
         await event('mic', Uint8List(640));
       }
       await end.future;
+      expect(
+        contextUpdates.first.values.every((value) => value == null),
+        isTrue,
+      );
+      expect(contextUpdates.skip(1), [fix, fix]);
       expect(startCount, 1);
       expect(inputBytes, 33 * 640);
       expect(views.last.first, 'Thinking');

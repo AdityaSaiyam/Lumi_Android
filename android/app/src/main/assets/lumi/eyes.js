@@ -17,7 +17,7 @@ function createEye(sign, material, tuning) {
   const mesh = new T.Mesh(geometry, material);
   const shape = Object.fromEntries(['width','height','arch','tilt','asym','lift','x','y'].map(name =>
     [name,new Spring(['width','height'].includes(name)?1:0,tuning.expressionHz,tuning.damping)]));
-  return {mesh, sign, shape, rest:geometry.attributes.position.array.slice(), normals:geometry.attributes.normal.array.slice()};
+  return {mesh, sign, shape, springs:Object.values(shape), previous:new Float64Array(5).fill(NaN), rest:geometry.attributes.position.array.slice(), normals:geometry.attributes.normal.array.slice()};
 }
 
 export function createEyes(root, tuning) {
@@ -34,13 +34,13 @@ export function createEyes(root, tuning) {
     const k=think*think*(3-2*think),mix=T.MathUtils.lerp;
     if(t>blinkAt){blinkStart=t;blinkAt=t+random(...tuning.blinkIntervalSeconds)*(mood==='Sleepy'?.67:1);}
     const {width,height,arch,angleDegrees,angleOffsetDegrees,lift,asymmetry:asym}=expression;
-    for(const {mesh,sign,shape,rest,normals} of eyes){
+    for(const {mesh,sign,shape,springs,previous,rest,normals} of eyes){
       shape.width.t=width; shape.height.t=height*(1+sign*asym);
       shape.arch.t=arch; shape.tilt.t=T.MathUtils.degToRad(sign*angleDegrees+angleOffsetDegrees);
       shape.lift.t=lift; shape.asym.t=sign*asym;
       shape.x.t=eyeMotion*pointer.x*tuning.horizontalTravel;
       shape.y.t=eyeMotion*pointer.y*tuning.verticalTravel;
-      for(const spring of Object.values(shape))spring.step(dt);
+      for(const spring of springs)spring.step(dt);
       let x=sign*.405+shape.x.x, y=.09+shape.lift.x+shape.y.x+shape.asym.x*.19;
       // Thinking: the left eye settles in the middle, the right one circles the rim.
       const a=orbit*k;
@@ -53,6 +53,9 @@ export function createEyes(root, tuning) {
       const shut=Math.sin(Math.PI*Math.pow(phase,.72))**2*intensity;
       const bend=shape.arch.x*(1-k),angle=shape.tilt.x*(1-k);
       const wide=mix(shape.width.x,1,k),tall=mix(shape.height.x,sign<0?1:.85,k);
+      // Translation and gaze rotate the mesh without deforming its vertices.
+      if(previous[0]===wide&&previous[1]===tall&&previous[2]===angle&&previous[3]===bend&&previous[4]===shut)continue;
+      previous[0]=wide;previous[1]=tall;previous[2]=angle;previous[3]=bend;previous[4]=shut;
       const {position,normal}=mesh.geometry.attributes;
       const sin=Math.sin(angle),cos=Math.cos(angle),sx=1+.32*shut,sy=1-.89*shut,sz=1-.42*shut;
       const xx=wide*cos*sx,xy=tall*sin*sx,yx=-wide*sin*sy;

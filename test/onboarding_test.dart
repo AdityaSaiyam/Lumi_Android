@@ -84,10 +84,13 @@ void main() {
         if (scale == 1 && page == 0) {
           expect(scroll.maxScrollExtent, 0);
           expect(
-            size.height -
-                insets.bottom -
-                tester.getRect(find.byType(FilledButton)).bottom,
-            lessThanOrEqualTo(32),
+            tester.getRect(find.byType(FilledButton)).top -
+                tester
+                    .getRect(
+                      find.text('A little more human. A little more personal.'),
+                    )
+                    .bottom,
+            inInclusiveRange(10, 24),
           );
         }
         await tester.ensureVisible(action);

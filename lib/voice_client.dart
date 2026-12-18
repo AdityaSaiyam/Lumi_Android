@@ -69,6 +69,32 @@ class VoiceClient {
   final _session = DateTime.now().microsecondsSinceEpoch;
   final _transcripts = <int, String>{};
   List<Map<String, String>> _history = [];
+  Map<String, dynamic> _location = {
+    for (final field in [
+      'latitude',
+      'longitude',
+      'accuracy_meters',
+      'city',
+      'region',
+      'country',
+      'source',
+      'precision',
+      'timestamp',
+    ])
+      field: null,
+  };
+
+  Map<String, dynamic> _context() => {
+    'chat_history': [
+      // The server keeps twelve messages. Keep complete conversation pairs.
+      {
+        'role': 'system',
+        'content': jsonEncode({'device_location': _location}),
+      },
+      ..._history.skip(max(0, _history.length - 10)),
+    ],
+  };
+
   final clock = Stopwatch()..start();
   final preRoll = Queue<Uint8List>();
   final cues = Queue<_Cue>();
@@ -76,6 +102,7 @@ class VoiceClient {
   String rawReply = "";
   final emotions = <String, String>{};
   late String url;
+  bool _disposed = false;
   bool configured = false,
       available = false,
       recordingTurn = false,
@@ -92,6 +119,9 @@ class VoiceClient {
   Future<void> start() async {
     channel.setMethodCallHandler((call) async {
       switch (call.method) {
+        case 'location':
+          _location = Map<String, dynamic>.from(call.arguments as Map);
+          socket?.add(jsonEncode(_context()));
         case 'availability':
           _availability(call.arguments as bool);
         case 'mic':
@@ -103,11 +133,16 @@ class VoiceClient {
       }
     });
     final config = (await channel.invokeMapMethod<String, dynamic>('setup'))!;
+    if (_disposed) return;
     url = config['url'];
+    if (config['location'] is Map) {
+      _location = Map<String, dynamic>.from(config['location']);
+    }
     for (final name in (config['emotions'] as List).cast<String>()) {
       emotions[name.toLowerCase()] = name;
     }
     final recent = await channel.invokeListMethod<dynamic>('recent') ?? [];
+    if (_disposed) return;
     _history = [
       for (final row in recent) ...[
         {'role': 'user', 'content': row['user'] as String},
@@ -130,7 +165,20 @@ class VoiceClient {
     }
   }
 
-  void clearHistory() => _history.clear();
+  void clearHistory() {
+    _history.clear();
+    socket?.add(jsonEncode(_context()));
+  }
+
+  void dispose() {
+    _disposed = true;
+    configured = available = false;
+    timer?.cancel();
+    _disconnect();
+    channel.setMethodCallHandler(null);
+    connected.dispose();
+    state.dispose();
+  }
 
   void _touch() => lastActivity = clock.elapsedMilliseconds;
 
@@ -158,6 +206,7 @@ class VoiceClient {
         return;
       }
       socket = ws;
+      ws.add(jsonEncode(_context()));
       connected.value = true;
       ws.pingInterval = const Duration(seconds: 8);
       ws.listen(
@@ -248,7 +297,7 @@ class VoiceClient {
       ws.add(
         jsonEncode({
           'type': 'start_of_turn',
-          'chat_history': _history,
+          ..._context(),
           'turn_id': turn,
           'input_mode': 'push_button',
         }),

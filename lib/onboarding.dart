@@ -156,7 +156,8 @@ class _CreditsState extends State<Credits> with SingleTickerProviderStateMixin {
 /// Distribute spare height between groups. The minimum gaps become the
 /// scroll layout when text or system insets use up the available height.
 class _FlowPage extends StatelessWidget {
-  const _FlowPage({super.key, required this.sections});
+  const _FlowPage({super.key, required this.sections, this.compact = false});
+  final bool compact;
   final List<Widget> Function(BuildContext context, double gap, double markSize)
   sections;
 
@@ -184,7 +185,9 @@ class _FlowPage extends StatelessWidget {
                     ),
                   ),
                   child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    mainAxisAlignment: compact
+                        ? MainAxisAlignment.center
+                        : MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: gap,
                     children: sections(context, gap, markSize),
@@ -274,7 +277,7 @@ class Onboarding extends StatelessWidget {
     const descriptions = [
       'A little more human. A little more personal.',
       'Lumi detects when you speak and turns speech into text. You can mute the microphone anytime.',
-      'Allow approximate device location for weather and nearby context when supported. If you decline device location access, Lumi may still estimate your approximate location using your IP address for AI responses, if IP location is enabled. IP-based location may be inaccurate.',
+      'Choose precise or approximate location, or skip this step. Lumi checks your location at startup. Android can look up the place name. Lumi shares the result with its server and AI provider for local context in replies.',
       'When you speak, Lumi sends audio and recent conversation context to its server. Speech recognition, AI replies and speech synthesis may involve AI services, including Groq. Completed conversations are saved on this device. You can delete them in History. Deleting local history does not erase data already sent to services.',
       'Your current Android permissions',
     ];
@@ -287,6 +290,7 @@ class Onboarding extends StatelessWidget {
       },
       child: _FlowPage(
         key: ValueKey(page),
+        compact: true,
         sections: (context, gap, markSize) => [
           Row(
             children: [
@@ -338,14 +342,19 @@ class Onboarding extends StatelessWidget {
                 SizedBox(height: gap),
                 Text('Microphone · ${settings['mic']}'),
                 SizedBox(height: gap / 2),
-                Text('Approximate location · ${settings['location']}'),
+                Text('Device location · ${settings['location']}'),
               ],
             ],
           ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if ((page == 1 || page == 2) && status != 'Granted') ...[
+              if ((page == 1 || page == 2) &&
+                  !const {
+                    'Granted',
+                    'Approximate',
+                    'Precise',
+                  }.contains(status)) ...[
                 _PrimaryAction(
                   label: status == 'Blocked'
                       ? 'Open Android settings'
@@ -387,7 +396,7 @@ class IpPreference extends StatelessWidget {
     contentPadding: EdgeInsets.zero,
     title: const Text('Allow IP location'),
     subtitle: const Text(
-      'Preference only. IP location is currently unavailable.',
+      'If device location is unavailable, let ipwho.is estimate your area from your public IP for AI replies.',
     ),
     value: enabled,
     onChanged: onChanged,

@@ -47,8 +47,11 @@ class _LumiAppState extends State<LumiApp> with WidgetsBindingObserver {
 
   Future<void> _load() async {
     try {
-      await voice.start();
-      final value = (await appChannel.invokeMapMethod('state'))!;
+      final (_, value) = await (
+        voice.start(),
+        appChannel.invokeMapMethod('state'),
+      ).wait;
+      if (value == null) throw StateError('Missing application state');
       if (mounted) {
         setState(() {
           settings = value;
@@ -110,22 +113,24 @@ class _LumiAppState extends State<LumiApp> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _settings() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => _Settings(onChange: _refresh)),
-    );
+  Future<void> _showRoute(Widget page) async {
+    await appChannel.invokeMethod<void>('covered', true);
+    try {
+      if (mounted) {
+        await Navigator.of(context)
+            .push(MaterialPageRoute<void>(builder: (_) => page));
+      }
+    } finally {
+      await appChannel.invokeMethod<void>('covered', false);
+    }
   }
 
-  Future<void> _history() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => _History(onClear: voice.clearHistory),
-      ),
-    );
-  }
+  Future<void> _settings() => _showRoute(_Settings(onChange: _refresh));
+  Future<void> _history() => _showRoute(_History(onClear: voice.clearHistory));
 
   @override
   void dispose() {
+    voice.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -277,7 +282,10 @@ class _Face extends StatelessWidget {
       hitTestBehavior: PlatformViewHitTestBehavior.opaque,
     ),
     onCreatePlatformView: (params) {
-      final controller = PlatformViewsService.initExpensiveAndroidView(
+      final create = const bool.fromEnvironment('LUMI_TEXTURE_COMPOSITION')
+          ? PlatformViewsService.initSurfaceAndroidView
+          : PlatformViewsService.initExpensiveAndroidView;
+      final controller = create(
         id: params.id,
         viewType: 'lumi-face',
         layoutDirection: TextDirection.ltr,
@@ -372,9 +380,7 @@ class _SettingsState extends State<_Settings> with WidgetsBindingObserver {
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Android permissions'),
-            subtitle: Text(
-              'Approximate location · ${values['location'] ?? '…'}',
-            ),
+            subtitle: Text('Device location · ${values['location'] ?? '…'}'),
             onTap: () => appChannel.invokeMethod<void>('appSettings'),
           ),
           IpPreference(

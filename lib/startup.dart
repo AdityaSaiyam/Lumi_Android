@@ -73,14 +73,7 @@ class _StartupState extends State<Startup> with SingleTickerProviderStateMixin {
       if (response.statusCode != 200) return 'Server unavailable.';
       final body = jsonDecode(await utf8.decoder.bind(response).join());
       if (body is! Map || body['status'] != 'ok') return 'Server unavailable.';
-      final watch = Stopwatch()..start();
-      while (mounted && watch.elapsed.inSeconds < 8) {
-        if (await appChannel.invokeMethod<bool>('faceReady') == true) {
-          return null;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-      }
-      return 'Internal error loading Lumi’s face.';
+      return null;
     } on TimeoutException {
       return 'Connection timed out.';
     } on IOException {
@@ -98,6 +91,7 @@ class _StartupState extends State<Startup> with SingleTickerProviderStateMixin {
     try {
       if (phase == _Phase.interrupted) {
         setState(() => phase = _Phase.recovery);
+        await appChannel.invokeMethod<void>('covered', false);
         if (error.startsWith('Internal')) {
           await appChannel.invokeMethod<void>('reloadFace');
         }
@@ -106,7 +100,7 @@ class _StartupState extends State<Startup> with SingleTickerProviderStateMixin {
         recovered = true;
         setState(() => phase = _Phase.awakening);
       }
-      final ready = _probe().timeout(
+      final server = _probe().timeout(
         const Duration(seconds: 18),
         onTimeout: () {
           http?.close(force: true);
@@ -122,13 +116,22 @@ class _StartupState extends State<Startup> with SingleTickerProviderStateMixin {
           period: const Duration(milliseconds: 1800),
         );
       }
-      final problem = await ready;
+      var problem = await server;
+      if (!mounted) return;
+      if (problem == null) {
+        final ready = await appChannel
+            .invokeMethod<bool>('faceReady')
+            .timeout(const Duration(seconds: 18), onTimeout: () => false);
+        if (ready != true) problem = 'Internal error loading Lumi’s face.';
+      }
       if (!mounted) return;
       frozenScale = _breath(time.value);
       time.stop();
       if (problem != null) {
+        await appChannel.invokeMethod<void>('covered', true);
+        if (!mounted) return;
         setState(() {
-          error = problem;
+          error = problem!;
           phase = _Phase.interrupted;
         });
         await _animate(1650);
@@ -218,6 +221,7 @@ class _StartupState extends State<Startup> with SingleTickerProviderStateMixin {
                 child: Opacity(
                   opacity: 1 - exit,
                   child: ImageFiltered(
+                    enabled: exit > 0 && exit < 1,
                     imageFilter: ImageFilter.blur(
                       sigmaX: 14 * exit,
                       sigmaY: 14 * exit,

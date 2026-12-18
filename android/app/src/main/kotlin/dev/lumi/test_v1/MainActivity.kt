@@ -19,6 +19,16 @@ class MainActivity : FlutterActivity() {
     private var gaze: GazeSensors? = null
     private var resumed = false
 
+    private val location by lazy { StartupLocation(this) { if (::channel.isInitialized) channel.invokeMethod("location", it) } }
+    private fun refreshLocation() { if (resumed) location.refresh(prefs.getBoolean("ip_location_enabled", false)) }
+    private var covered = false
+    private var faceReady: Boolean? = null
+    private var readyReply: MethodChannel.Result? = null
+    private fun updateRendering() {
+        face?.active(resumed && !covered)
+        if (resumed && !covered) gaze?.start() else gaze?.stop()
+    }
+
     private var face: FaceView? = null
     private var snapshot = JSONArray(listOf("Calm", "Calm", ""))
     private lateinit var channel: MethodChannel
@@ -47,12 +57,17 @@ class MainActivity : FlutterActivity() {
         "auto" to prefs.getBoolean("auto_listen_enabled", true),
         "ip" to prefs.getBoolean("ip_location_enabled", false),
         "mic" to permissionState(Manifest.permission.RECORD_AUDIO),
-        "location" to permissionState(Manifest.permission.ACCESS_COARSE_LOCATION)
+        "location" to when {
+            granted(Manifest.permission.ACCESS_FINE_LOCATION) -> "Precise"
+            granted(Manifest.permission.ACCESS_COARSE_LOCATION) -> "Approximate"
+            else -> permissionState(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
     )
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
         if (requestCode == 81) {
             if (results.isNotEmpty()) permissions.forEach { prefs.edit().putBoolean(it, true).apply() }
+            refreshLocation()
             permissionReply?.success(state())
             permissionReply = null
             notifyAvailability()
@@ -62,7 +77,8 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        gaze?.start()
+        refreshLocation()
+        updateRendering()
         notifyAvailability()
     }
 
@@ -70,8 +86,15 @@ class MainActivity : FlutterActivity() {
         resumed = false
         audio.stop()
         notifyAvailability()
-        gaze?.stop()
+        updateRendering()
+        location.pause()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        location.close()
+        history.close()
+        super.onDestroy()
     }
 
     override fun getBackgroundMode() = BackgroundMode.opaque
@@ -100,7 +123,7 @@ class MainActivity : FlutterActivity() {
                         val config = assets.open("lumi/settings.json").bufferedReader().use { JSONObject(it.readText()) }
                         result.success(mapOf("url" to config.getString("server_url"),
                             "emotions" to config.getJSONObject("settings").getJSONObject("emotions").keys().asSequence().toList(),
-                            "available" to available()))
+                            "location" to location.snapshot, "available" to available()))
 
                     }
                     "capture" -> { if (available()) audio.start() else error("Microphone unavailable"); result.success(null) }
@@ -130,7 +153,7 @@ class MainActivity : FlutterActivity() {
                         if (granted(permission) || permissionReply != null) result.success(state())
                         else {
                             permissionReply = result
-                            requestPermissions(arrayOf(permission), 81)
+                            requestPermissions(if (call.arguments == "mic") arrayOf(permission) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, permission), 81)
                         }
                     }
                     "appSettings" -> {
@@ -148,10 +171,11 @@ class MainActivity : FlutterActivity() {
                     "auto", "ip" -> {
                         val key = if (call.method == "auto") "auto_listen_enabled" else "ip_location_enabled"
                         prefs.edit().putBoolean(key, call.arguments as Boolean).apply()
+                        if (call.method == "ip") refreshLocation()
                         notifyAvailability()
                         result.success(state())
                     }
-                    "activate" -> { voiceActive = true; notifyAvailability(); result.success(null) }
+                    "activate" -> { face?.activate(); voiceActive = true; notifyAvailability(); result.success(null) }
                     "history" -> result.success(history.turns(false))
                     "clear" -> { history.writableDatabase.delete("turns", null, null); result.success(null) }
                     "online" -> {
@@ -159,10 +183,11 @@ class MainActivity : FlutterActivity() {
                         result.success(cm.activeNetwork != null)
                     }
                     "faceReady" -> {
-                        val current = face
-                        if (current == null) result.success(false) else current.ready(result)
+                        readyReply?.success(false)
+                        if (faceReady != null) { readyReply = null; result.success(faceReady) } else readyReply = result
                     }
-                    "reloadFace" -> { face?.reload(); result.success(null) }
+                    "covered" -> { covered = call.arguments == true; updateRendering(); result.success(null) }
+                    "reloadFace" -> { faceReady = null; face?.reload(); result.success(null) }
                     "emerge" -> { face?.emerge(); result.success(null) }
                     else -> result.notImplemented()
                 }
@@ -171,15 +196,21 @@ class MainActivity : FlutterActivity() {
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "lumi-face", object : PlatformViewFactory(null) {
                 override fun create(context: Context, id: Int, args: Any?): PlatformView {
-                    val view = FaceView(context)
+                    faceReady = null
+                    val view = FaceView(context) { source, ready ->
+                        if (source === face) {
+                            faceReady = ready
+                            if (ready != null) { readyReply?.success(ready); readyReply = null }
+                        }
+                    }
                     face = view
                     view.voice(snapshot)
                     val sensor = GazeSensors(context, { view.getView().display?.rotation ?: 0 }, view::setGaze)
                     gaze?.stop()
                     gaze = sensor
-                    if (resumed) sensor.start()
+                    updateRendering()
                     view.onDispose = {
-                        if (face === view) face = null
+                        if (face === view) { face = null; faceReady = null; readyReply?.success(false); readyReply = null }
                         sensor.stop()
                         if (gaze === sensor) gaze = null
                     }
@@ -190,15 +221,22 @@ class MainActivity : FlutterActivity() {
     }
 }
 
-private class FaceView(context: Context) : PlatformView {
+private class FaceView(context: Context, val readiness: (FaceView, Boolean?) -> Unit) : PlatformView {
     private var state = JSONArray()
     fun voice(value: JSONArray) {
         state = value
         web.evaluateJavascript("window.lumiVoiceSnapshot=$state;window.setLumiVoice?.(...window.lumiVoiceSnapshot)", null)
     }
     fun reload() = web.reload()
-    fun ready(result: MethodChannel.Result) = web.evaluateJavascript("Boolean(window.lumiRendered)") { result.success(it == "true") }
-    fun emerge() = web.evaluateJavascript("""document.querySelector('#viewport').animate([
+    private var enabled = true
+    fun active(value: Boolean) {
+        enabled = value
+        if(value) web.onResume()
+        web.evaluateJavascript("window.lumiActive=$value;window.setLumiActive?.($value)", null)
+        if(!value) web.onPause()
+    }
+    fun activate() = web.evaluateJavascript("window.revealLumi?.(true)", null)
+    fun emerge() = web.evaluateJavascript("""window.revealLumi?.(false);document.querySelector('#viewport').animate([
         {opacity:0,scale:'.9',filter:'blur(12px)'},{opacity:1,scale:'1',filter:'blur(0)'}
     ],{delay:1450,duration:1200,fill:'backwards',easing:'ease-out'})""", null)
     private val web = WebView(context).apply {
@@ -207,7 +245,7 @@ private class FaceView(context: Context) : PlatformView {
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView, url: String) { if (url == "https://lumi.invalid/index.html") voice(state) }
+            override fun onPageFinished(view: WebView, url: String) { if (url == "https://lumi.invalid/index.html") { voice(state); active(enabled) } }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                 val uri = request.url
                 val path = uri.path.orEmpty().removePrefix("/")
@@ -228,6 +266,13 @@ private class FaceView(context: Context) : PlatformView {
         }
         webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (message.sourceId() == "https://lumi.invalid/face.js") {
+                    when (message.message()) {
+                        "Lumi GPU ready" -> readiness(this@FaceView, true)
+                        "Lumi GPU lost" -> readiness(this@FaceView, null)
+                        "Lumi GPU failed" -> readiness(this@FaceView, false)
+                    }
+                }
                 if (message.message().startsWith("Lumi animation FPS")) {
                     android.util.Log.i("LumiRender", message.message())
                 }
@@ -238,11 +283,25 @@ private class FaceView(context: Context) : PlatformView {
     }
     override fun getView(): View = web
     var onDispose: () -> Unit = {}
+    private var gazePending = false
+    private var latestX = 0f
+    private var latestY = 0f
+    private var disposed = false
+
     fun setGaze(x: Float, y: Float) {
-        web.evaluateJavascript("window.setLumiGaze?.($x,$y)", null)
+        latestX = x
+        latestY = y
+        if (gazePending || disposed) return
+        gazePending = true
+        web.evaluateJavascript("window.setLumiGaze?.($x,$y)") {
+            gazePending = false
+            if (latestX != x || latestY != y) setGaze(latestX, latestY)
+        }
     }
     override fun dispose() {
+        disposed = true
         onDispose()
+        (web.parent as? android.view.ViewGroup)?.removeView(web)
         web.destroy()
     }
 }

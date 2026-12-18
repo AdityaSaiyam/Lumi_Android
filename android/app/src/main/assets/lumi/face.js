@@ -1,21 +1,21 @@
 import * as T from './three.module.js';
 import {clamp} from './util.js';
 import {createEyes} from './eyes.js';
-import {createEnergy} from './energy.js';
+import {createEnergy,loadNoise} from './energy.js';
 import {capabilities,pipeline} from './graphics/pipeline.js';
 
 
 
 
 const viewport=document.querySelector('#viewport');
-const {settings:config}=await fetch('./settings.json').then(response=>response.json());
-function launch(){
+async function launch(){
+  const [{settings:config},noise]=await Promise.all([fetch('./settings.json').then(r=>r.json()),loadNoise()]);
   const renderer=new T.WebGLRenderer({alpha:true,antialias:false,powerPreference:'high-performance'});
   renderer.info.autoReset=false;renderer.autoClear=false;renderer.setClearColor(0,0);viewport.append(renderer.domElement);
   const camera=new T.PerspectiveCamera(36,1,.1,30);camera.position.z=6.2;
   const faceScene=new T.Scene(),energyScene=new T.Scene(),decor=new T.Scene();
   const head=new T.Group(),cloud=new T.Group();faceScene.add(head);energyScene.add(cloud);
-  const eyes=createEyes(head,config.eyeMotion),energy=createEnergy(cloud),u=energy.uniforms;
+  const eyes=createEyes(head,config.eyeMotion),energy=createEnergy(cloud,noise),u=energy.uniforms;
   // A depth-only core occludes the eyes when the viewer orbits behind Lumi.
   const core=new T.Mesh(new T.SphereGeometry(1,48,32),new T.MeshBasicMaterial({colorWrite:false}));
   core.scale.set(1.18,1.05,.80);core.renderOrder=-1;head.add(core);
@@ -24,9 +24,24 @@ function launch(){
 
   const caps=capabilities(renderer),graph=pipeline(renderer,caps,viewport,camera,{faces:faceScene,energy:energyScene,decor,energyMaterial:energy.material});
 
-  let lost=false;
-  renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();lost=true});
-  renderer.domElement.addEventListener('webglcontextrestored',()=>{graph.resize(config,1);lost=false});
+  let failed=false,lost=false,warm=false,raf=0,quality=1,fence=null,hasSize=false;
+  let revealed=location.hostname!=='lumi.invalid',adaptiveAllowed=revealed;
+  const active=()=>!failed&&!lost&&!document.hidden&&window.lumiActive!==false&&(!warm||revealed);
+  window.revealLumi=allowAdaptation=>{
+    revealed=true;adaptiveAllowed=allowAdaptation;resetClock();
+  };
+  const schedule=()=>{if(active()&&!raf)raf=requestAnimationFrame(frame)};
+  function resetClock(){
+    cancelAnimationFrame(raf);raf=0;last=performance.now();nextFrame=0;
+    sampleStart=last;frames=0;windowStart=last;windowFrames=goodWindows=0;schedule();
+  }
+  window.setLumiActive=value=>{window.lumiActive=value;resetClock()};
+  function fail(){
+    failed=true;cancelAnimationFrame(raf);raf=0;console.error('Lumi GPU failed');
+  }
+  renderer.debug.onShaderError=fail;
+  renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();lost=true;warm=false;fence=null;cancelAnimationFrame(raf);raf=0;console.info('Lumi GPU lost')});
+  renderer.domElement.addEventListener('webglcontextrestored',()=>{graph.invalidate();resize();lost=failed=false;resetClock()});
   function configure(s){
     const a=T.MathUtils.degToRad(s.azimuth),e=T.MathUtils.degToRad(s.elevation);
     light.position.set(Math.sin(a)*Math.cos(e),Math.sin(e),Math.cos(a)*Math.cos(e));
@@ -41,8 +56,15 @@ function launch(){
     for(const key of ['strength','detail','blur','deform'])u[key].value=s[key];
   }
   configure(config);
-  graph.resize(config,1);
-  new ResizeObserver(()=>graph.resize(config,1)).observe(viewport);
+  function resize(){
+    hasSize=viewport.clientWidth>0&&viewport.clientHeight>0;
+    const changed=hasSize&&graph.resize(config,config.dynamic&&!config.lockScale?quality:1);
+    if(!changed&&hasSize)return;
+    if(fence){renderer.getContext().deleteSync(fence);fence=null}
+    if(!revealed&&warm){warm=false;console.info('Lumi GPU lost');schedule()}
+  }
+  resize();
+  new ResizeObserver(resize).observe(viewport);
   const {emotions,emotionDemo,floatMotion,faceTilt,eyeMotion}=config;
   const names=Object.keys(emotions);
   let mood=config.initialEmotion in emotions ? config.initialEmotion : names[0];
@@ -52,10 +74,17 @@ function launch(){
   const captionLimit=120;
   const segmenter=typeof Intl.Segmenter==='function' ? new Intl.Segmenter() : null;
   let captionText='';
+  const pageEnds=[];
   function showCaption(text){
     if(text===captionText)return;
+    const appended=captionText.length>0&&text.startsWith(captionText);
+    // Earlier complete pages keep the same 120-grapheme lookahead. Repaginate
+    // the last two so a split word or a combining character can move back.
+    const keep=appended?Math.max(0,caption.children.length-2):0;
+    const tail=text.slice(keep?pageEnds[keep-1]:0);
+    pageEnds.length=keep;
     captionText=text;
-    const chars=segmenter ? Array.from(segmenter.segment(text),part=>part.segment) : Array.from(text);
+    const chars=segmenter ? Array.from(segmenter.segment(tail),part=>part.segment) : Array.from(tail);
     const pages=[];
     for(let start=0;start<chars.length;){
       let end=Math.min(start+captionLimit,chars.length);
@@ -64,20 +93,23 @@ function launch(){
         while(split>start&&!/\s/u.test(chars[split-1]))split--;
         if(split>start)end=split;
       }
-      const page=document.createElement('div');
-      page.textContent=chars.slice(start,end).join('');
-      pages.push(page);
+      pages.push(chars.slice(start,end).join(''));
+      pageEnds.push((pageEnds.at(-1)||0)+pages.at(-1).length);
       start=end;
     }
-    caption.replaceChildren(...pages);
-    caption.scrollTop=0;
+    for(let i=0;i<pages.length;i++){
+      const node=caption.children[keep+i]||caption.appendChild(document.createElement('div'));
+      if(node.textContent!==pages[i])node.textContent=pages[i];
+    }
+    while(caption.children.length>keep+pages.length)caption.lastChild.remove();
+    if(!appended)caption.scrollTop=0;
   }
   let mode='Calm',speakingMotion=0,listeningMotion=0;
   window.setLumiVoice=(state,emotion,text)=>{
     mode=state;
     mood=state==='Listening' ? 'Curious' : state==='Thinking' ? 'Concerned' :
       Object.hasOwn(emotions,emotion) ? emotion : 'Calm';
-    document.body.dataset.mode=state;
+    if(document.body.dataset.mode!==state)document.body.dataset.mode=state;
     showCaption(text || (state==='Idle'||state==='Calm' ? 'Hey, Aditya.' : ''));
   };
   if(window.lumiVoiceSnapshot)window.setLumiVoice(...window.lumiVoiceSnapshot);
@@ -97,7 +129,7 @@ function launch(){
   function tilt(input,degrees){
     return T.MathUtils.degToRad(clamp(input*config.motion,-1,1)*clamp(degrees,0,8));
   }
-  document.addEventListener('visibilitychange',()=>{last=performance.now()});
+  document.addEventListener('visibilitychange',resetClock);
   const inverseRotation=new T.Quaternion();
 
   let nextFrame=0, sampleStart=0, frames=0;
@@ -132,9 +164,19 @@ function launch(){
   }
   window.setLumiAct=name=>{if(Object.hasOwn(lengths,name))startAct(name)};
   const interval=1000/Number(config.fps);
+  let windowStart=0,windowFrames=0,goodWindows=0;
   function frame(now){
-    requestAnimationFrame(frame);
-    if(document.hidden||lost)return;
+    raf=0;if(!active())return;
+    schedule();
+    if(!hasSize)return;
+    if(fence){
+      const gl=renderer.getContext(),status=gl.clientWaitSync(fence,0,0);
+      if(status===gl.TIMEOUT_EXPIRED)return;
+      gl.deleteSync(fence);fence=null;
+      if(gl.isContextLost())return;
+      if(status===gl.WAIT_FAILED){fail();return}
+      warm=true;console.info('Lumi GPU ready');resetClock();return;
+    }
     if(interval&&now+.8<nextFrame)return;
     nextFrame=interval?(nextFrame&&now-nextFrame<interval?nextFrame+interval:now+interval):0;
 
@@ -214,10 +256,31 @@ function launch(){
     cloud.position.x+=.021*listeningMotion*Math.sin(2.2*flow);
     u.deform.value=config.deform+.24*speakingMotion+.13*listeningMotion+.12*ripple;
     if(config.eyes)eyes.update(dt,t,feel,expression,gaze,config.gaze,m,mode==='Thinking');
-    u.steps.value=Math.max(8,Math.round(config.steps));u.lightDir.value.copy(light.position).applyQuaternion(inverseRotation.copy(cloud.quaternion).invert());
+    u.steps.value=Math.max(8,Math.round(config.steps*(config.lockSteps?1:quality)));u.lightDir.value.copy(light.position).applyQuaternion(inverseRotation.copy(cloud.quaternion).invert());
 
     graph.render();
-    window.lumiRendered=true;
+    if(!warm){
+      // Drawing the full graph compiles its actual material variants and creates
+      // all active attachments. Wait for submitted GPU work only at startup/restore.
+      const gl=renderer.getContext();
+      if(failed||gl.isContextLost())return;
+      if(gl.getError()!==gl.NO_ERROR){fail();return}
+      fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+      if(!fence){fail();return}
+      gl.flush();return;
+    }
+    windowFrames++;
+    if(adaptiveAllowed&&config.adaptive&&now-windowStart>=Math.max(1000,config.cooldown*1000)){
+      const mean=(now-windowStart)/windowFrames;
+      goodWindows=mean<=interval*1.05?goodWindows+1:0;
+      const delta=mean>interval*(1+config.sensitivity)?-.05:goodWindows>=3?config.recovery:0;
+      const next=clamp(quality+delta,Math.max(.90,config.minScale),config.maxScale);
+      if(next!==quality){
+        quality=next;goodWindows=0;
+        if(config.dynamic&&!config.lockScale)resize();
+      }
+      windowFrames=0;windowStart=now;
+    }
     frames++;
     if(now-sampleStart>=10000){
       console.info('Lumi animation FPS '+(frames*1000/(now-sampleStart)).toFixed(1));
@@ -225,6 +288,6 @@ function launch(){
     }
   }
   document.body.style.backgroundColor='rgba(0,0,0,'+clamp(config.activeBackgroundDim,0,1)+')';
-  requestAnimationFrame(frame);
+  resetClock();
 }
-launch();
+launch().catch(()=>console.error('Lumi GPU failed'));

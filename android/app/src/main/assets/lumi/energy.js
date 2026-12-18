@@ -1,37 +1,18 @@
 import * as T from './three.module.js';
 
-// Bake a periodic, gradient-interpolated 3D noise field once; trilinear GPU
-// sampling keeps the same flow attached to the body through an orbit.
-function noiseTexture(){
-  const size=64, grid=8, data=new Uint8Array(2*size**3);
-  let seed=4317;
-  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-  const gradients=Array.from({length:grid**3},()=>new T.Vector3(random()-.5,random()-.5,random()-.5).normalize());
-  const sites=gradients.map(()=>[random(),random(),random()]);
-  const fade=x=>x*x*x*(x*(x*6-15)+10);
-  for(let z=0;z<size;z++)for(let y=0;y<size;y++)for(let x=0;x<size;x++){
-    const px=x/8,py=y/8,pz=z/8,ix=Math.floor(px),iy=Math.floor(py),iz=Math.floor(pz);
-    const dx=px-ix,dy=py-iy,dz=pz-iz,fx=fade(dx),fy=fade(dy),fz=fade(dz);
-    let sum=0;
-    for(let k=0;k<2;k++)for(let j=0;j<2;j++)for(let i=0;i<2;i++){
-      const g=gradients[((ix+i)&7)+8*(((iy+j)&7)+8*((iz+k)&7))];
-      sum+=(g.x*(dx-i)+g.y*(dy-j)+g.z*(dz-k))*(i?fx:1-fx)*(j?fy:1-fy)*(k?fz:1-fz);
-    }
-    let nearest=3;
-    for(let k=-1;k<=1;k++)for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
-      const site=sites[((ix+i)&7)+8*(((iy+j)&7)+8*((iz+k)&7))];
-      nearest=Math.min(nearest,(dx-i-site[0])**2+(dy-j-site[1])**2+(dz-k-site[2])**2);
-    }
-    const index=2*(x+size*(y+size*z));
-    data[index+1]=255*Math.min(1,Math.sqrt(nearest));data[index]=Math.round(255*T.MathUtils.clamp(.5+sum*.98,0,1));
-  }
+// The two channels are the original seed-4317 gradient and Worley fields.
+export async function loadNoise(){
+  const response=await fetch('./energy.rg8');
+  if(!response.ok)throw new Error('Noise texture unavailable');
+  const data=new Uint8Array(await response.arrayBuffer()),size=64;
+  if(data.length!==2*size**3)throw new Error('Incomplete noise texture');
   const tex=new T.Data3DTexture(data,size,size,size);
   tex.format=T.RGFormat;tex.minFilter=tex.magFilter=T.LinearFilter;
   tex.wrapR=tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.unpackAlignment=1;tex.needsUpdate=true;
   return tex;
 }
-export function createEnergy(root){
-  const uniforms={field:{value:noiseTexture()},time:{value:0},tint:{value:new T.Color('#ff9956')},
+export function createEnergy(root,texture){
+  const uniforms={field:{value:texture},time:{value:0},tint:{value:new T.Color('#ff9956')},
     gradientTint:{value:new T.Color()},strength:{value:.72},detail:{value:.6},blur:{value:.3},deform:{value:.5},steps:{value:40},eye:{value:new T.Vector3()}};
   for(const key of ['frequency','persistence','lacunarity','turbulence','warp','densityGain','depth','jitter','useNoise','smoothFlow','illumination','volumeOn'])uniforms[key]={value:1};
   for(const key of ['algorithm','octaves'])uniforms[key]={value:0};
@@ -80,6 +61,7 @@ export function createEnergy(root){
         }
         float r=length(p)+deform*(.27*broad+.10*mid);
         float edge=1.-smoothstep(.95,1.15,r);
+        if(edge==0.&&volumeOn>.5)continue;
         float band=r+.22*p.y-.15*p.x+swirl*turbulence*(.25+strength);
         float fold=.5+.5*cos(21.*band+2.*q.z);
         float silk=pow(fold,5.6);

@@ -93,12 +93,17 @@ export function pipeline(renderer,caps,viewport,camera,{faces,energy,decor,energ
     let rt=pool.get(id);
     if(!rt||rt.texture.type!==type||rt.samples!==samples||rt.textures.length!==count){
       rt?.dispose();rt=new T.WebGLRenderTarget(width,height,{type,depthBuffer:depth,samples,count});pool.set(id,rt);
-    }else rt.setSize(width,height);
-    used.add(id);return rt;
+    }else if(rt.width!==width||rt.height!==height)rt.setSize(width,height);
+    if(allocationChanged)used.add(id);return rt;
   }
-  function draw(mat,dest,clear=true){renderer.setRenderTarget(dest);if(clear)renderer.clear();quad.material=mat;renderer.render(scene,ortho)}
+  function draw(mat,dest,clear=false){renderer.setRenderTarget(dest);if(clear)renderer.clear();quad.material=mat;renderer.render(scene,ortho)}
+  let lastSize,allocationChanged=true;
   function resize(settings,scale){
-    s=settings;historyValid=false;const vw=viewport.clientWidth,vh=viewport.clientHeight;
+    const vw=viewport.clientWidth,vh=viewport.clientHeight;
+    if(!vw||!vh)return;
+    const resizeKey=[vw,vh,devicePixelRatio,scale].join('/');
+    if(s===settings&&resizeKey===lastSize)return;
+    lastSize=resizeKey;allocationChanged=true;s=settings;historyValid=false;
     const dpr=s.dpr==='Device'?devicePixelRatio:+s.dpr,ss=s.aa==='SSAA'?s.supersample:1;
     const base=vw*vh*(dpr*s.globalScale)**2,bytes=s.hdr?8:4;
     // Budget all simultaneous targets, including depth/MSAA and blur pyramids.
@@ -114,7 +119,9 @@ export function pipeline(renderer,caps,viewport,camera,{faces,energy,decor,energ
     fieldScale=s.surroundLight.enabled&&s.surroundLight.strength>0&&(s.volume||s.noise)
       ? Math.min(2,caps.max/Math.max(w,h)) : 1;
     viewport.style.setProperty('--light-field',(fieldScale*100)+'%');
-    renderer.setSize(Math.round(w*fieldScale),Math.round(h*fieldScale),false);camera.aspect=vw/vh;camera.position.z=Math.max(6,6/camera.aspect);camera.updateProjectionMatrix();
+    const width=Math.round(w*fieldScale),height=Math.round(h*fieldScale);
+    if(renderer.domElement.width!==width||renderer.domElement.height!==height)renderer.setSize(width,height,false);
+    camera.aspect=vw/vh;camera.position.z=Math.max(6,6/camera.aspect);camera.updateProjectionMatrix();
     if(s.aa!=='SMAA'&&smaa){smaa.dispose();smaa=null}
     if(s.aa==='SMAA'){
       if(!smaa){smaa=new SMAAPass(w,h);smaa.edgesRT.texture.type=T.UnsignedByteType;smaa.weightsRT.texture.type=T.UnsignedByteType;smaa.clear=true}
@@ -124,9 +131,10 @@ export function pipeline(renderer,caps,viewport,camera,{faces,energy,decor,energ
     if(quality!==s.aaQuality){quality=s.aaQuality;fxaa.fragmentShader=FXAAShader.fragmentShader.replace('0.0312',{Low:'0.07',Medium:'0.0312',High:'0.015'}[quality]);fxaa.needsUpdate=true}
     const guide=s.blurEnabled&&s.depthBlur;
     if(('DEPTH_GUIDE' in energyMaterial.defines)!==guide){energyMaterial.defines=guide?{DEPTH_GUIDE:1}:{};energyMaterial.needsUpdate=true}
+    return true;
   }
   function render(){
-    used.clear();renderer.info.reset();
+    if(allocationChanged)used.clear();renderer.info.reset();
     if(s.aa==='TAA'){const i=1+(frame%8);camera.setViewOffset(w,h,halton(i,2)-.5,halton(i,3)-.5,w,h)}
     let body=null,eyes=null,soft=null,glow=null;
     if(s.volume||s.noise){body=target('body',nw,nh,{count:s.depthBlur&&s.blurEnabled?2:1});renderer.setRenderTarget(body);renderer.clear();renderer.render(energy,camera)}
@@ -146,10 +154,10 @@ export function pipeline(renderer,caps,viewport,camera,{faces,energy,decor,energ
         else tap('kawase'+(i%2),1,x*(i+1),y*(i+1));
       }
     }
-    const combined=target('scene',cw,ch);renderer.setRenderTarget(combined);renderer.clear();if(s.decor)renderer.render(decor,camera);
+    const combined=target('scene',cw,ch);renderer.setRenderTarget(combined);renderer.clear();if(s.decor&&decor.children.length)renderer.render(decor,camera);
     if(s.aa==='TAA')camera.clearViewOffset();
     set(combine,{body:body?.texture||blank,eyes:eyes?.texture||blank,soft:soft?.texture||blank,blurMix:soft?s.blur:0});draw(combine,combined,false);
-    if(s.bloom){const bright=target('bright',cw/4,ch/4),horizontal=target('bloomX',cw/4,ch/4);glow=target('bloomY',cw/4,ch/4);
+    if(s.bloom){const bright=target('bright',cw/4,ch/4),horizontal=target('bloomX',cw/4,ch/4);glow=bright;
       set(extract,{src:combined.texture,threshold:s.threshold});draw(extract,bright);
       set(filter,{src:bright.texture,guide:blank,guided:false,mode:0});filter.uniforms.axis.value.set(s.bloomRadius/bright.width,0);draw(filter,horizontal);
       set(filter,{src:horizontal.texture});filter.uniforms.axis.value.set(0,s.bloomRadius/bright.height);draw(filter,glow);
@@ -169,9 +177,10 @@ export function pipeline(renderer,caps,viewport,camera,{faces,energy,decor,energ
       set(surround,{face:output.texture,field:field.texture,fieldScale});
       draw(surround,null);
     }
-    frame++;estimate=smaa?w*h*8:0;
+    frame++;if(!allocationChanged)return;
+    allocationChanged=false;estimate=smaa?w*h*8:0;
     for(const [k,rt] of pool){if(!used.has(k)){rt.dispose();pool.delete(k);continue}
       estimate+=rt.width*rt.height*((rt.texture.type===T.HalfFloatType?8:4)*rt.textures.length*(1+rt.samples)+(rt.depthBuffer?4*Math.max(1,rt.samples):0))}
   }
-  return {resize,render,invalidate(){historyValid=false},metrics(){return {output:w+'×'+h,eyes:s.eyes?ew+'×'+eh:'off',noise:s.volume||s.noise?nw+'×'+nh:'off',mib:estimate/1048576,limited:capRatio<.999}}};
+  return {resize,render,invalidate(){historyValid=false;lastSize=null},metrics(){return {output:w+'×'+h,eyes:s.eyes?ew+'×'+eh:'off',noise:s.volume||s.noise?nw+'×'+nh:'off',mib:estimate/1048576,limited:capRatio<.999}}};
 }
